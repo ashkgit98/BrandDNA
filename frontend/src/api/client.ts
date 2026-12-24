@@ -1,12 +1,29 @@
 import axios from 'axios';
 
-const getBaseUrl = (): string => {
+export const getBaseUrl = (): string => {
   const envUrl = import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL;
   if (envUrl) return envUrl.replace(/\/+$/, '');
   if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
     return 'http://localhost:5001';
   }
   return 'https://branddna-1-wndy.onrender.com';
+};
+
+let backendWarmed = false;
+
+/** Non-blocking wake-up ping so cold-starting hosts (e.g. Render free tier) warm up before sign-in. */
+export const warmBackend = (): void => {
+  if (backendWarmed || typeof window === 'undefined' || typeof fetch === 'undefined') return;
+  backendWarmed = true;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15000);
+  fetch(`${getBaseUrl()}/api/health`, {
+    method: 'GET',
+    mode: 'cors',
+    signal: controller.signal,
+  })
+    .catch(() => undefined)
+    .finally(() => window.clearTimeout(timer));
 };
 
 const client = axios.create({

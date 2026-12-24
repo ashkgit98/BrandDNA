@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion, useDragControls, useReducedMotion } from 'motion/react';
 import { MessageSquare, X } from 'lucide-react';
@@ -10,7 +10,10 @@ import { getUnreadMessagesForRole, markMessageAsRead, type PersonaDispatchMessag
 import { AskBradButton } from './AskBradButton';
 import { BradChatPanel } from './BradChatPanel';
 import { useBrad } from './BradProvider';
-import { BradOnboardingTour } from './tour/BradOnboardingTour';
+
+const BradOnboardingTour = lazy(() =>
+  import('./tour/BradOnboardingTour').then(m => ({ default: m.BradOnboardingTour }))
+);
 
 function useMedia(query: string) {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
@@ -291,7 +294,9 @@ export function BradDock() {
           </motion.div>
         )}
       </AnimatePresence>
-      <BradOnboardingTour />
+      <Suspense fallback={null}>
+        <BradOnboardingTour />
+      </Suspense>
     </>
   );
 }

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { motion, useReducedMotion } from 'motion/react';
 import { CircleAlert, Eye, EyeOff, LoaderCircle, CheckCircle2, Sparkles, ArrowLeft } from 'lucide-react';
 
 import { GoogleMark } from '@/components/mono/Brand';
@@ -8,7 +8,6 @@ import { Logo } from '@/components/mono/Logo';
 import { FloatingField, MonoCheckbox } from '@/components/mono/FloatingField';
 import { RevealText } from '@/components/mono/RevealText';
 import { GoogleAccountModal, type GoogleAccount } from '@/components/mono/GoogleAccountModal';
-import { WorkspaceSkeleton } from '@/components/mono/WorkspaceSkeleton';
 import { RequestInviteModal } from '@/screens/login/RequestInviteModal';
 import { registerUser } from '@/data/invitations';
 import { cn } from '@/lib/cn';
@@ -16,6 +15,16 @@ import { DURATION, EASE, rise, riseReduced } from '@/lib/motion';
 import { Characters } from '@/screens/login/Characters';
 import { dashboardPath, PERSONAS, useSession, type Role } from '@/state/session';
 import { authAPI } from '@/api/auth';
+import { warmBackend } from '@/api/client';
+
+const AUTH_GRACE_MS = 1200;
+let latestLoginAttempt = 0;
+
+function prefetchWorkspaceChunks() {
+  void import('@/components/mono/AppFrame');
+  void import('@/screens/HomeDashboard');
+  void import('@/screens/BrandManagerDashboard');
+}
 
 const DEMO_PASSWORD = 'branddna-demo';
 const ORDER: Role[] = ['brand_manager', 'creator', 'admin'];
@@ -54,7 +63,7 @@ export function LoginScreen() {
   const [status, setStatus] = useState<Status>('idle');
   const [notice, setNotice] = useState('');
   const [demo, setDemo] = useState<Role | null>(null);
-  const [transitionStep, setTransitionStep] = useState<'idle' | 'logo_splash' | 'skeleton' | 'navigating'>('idle');
+  const [transitionStep, setTransitionStep] = useState<'idle' | 'navigating'>('idle');
   const [isGoogleModalOpen, setIsGoogleModalOpen] = useState(false);
   const [isRequestInviteOpen, setIsRequestInviteOpen] = useState(false);
   const [inviteSuccessNotice, setInviteSuccessNotice] = useState('');
@@ -65,50 +74,77 @@ export function LoginScreen() {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [activationError, setActivationError] = useState('');
 
-  const timers = useRef<number[]>([]);
-
-  useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
   useEffect(() => {
     document.title = isActivationMode ? 'Activate Account | BrandDNA' : 'Log in | BrandDNA';
   }, [isActivationMode]);
 
+  // Wake up Render backend and prefetch dashboard chunks while the user is on /login.
+  useEffect(() => {
+    warmBackend();
+    const idleId =
+      typeof window !== 'undefined' && 'requestIdleCallback' in window
+        ? window.requestIdleCallback(() => prefetchWorkspaceChunks())
+        : undefined;
+    const fallbackTimer =
+      idleId === undefined ? window.setTimeout(() => prefetchWorkspaceChunks(), 150) : undefined;
+    return () => {
+      if (idleId !== undefined && 'cancelIdleCallback' in window) {
+        window.cancelIdleCallback(idleId);
+      }
+      if (fallbackTimer !== undefined) {
+        window.clearTimeout(fallbackTimer);
+      }
+    };
+  }, []);
+
   const busy = status === 'loading' || status === 'google' || transitionStep !== 'idle';
   const fieldVariants = reduce ? riseReduced : rise;
 
-  /** Sequence: Sign In clicked → 1. BrandDNA logo center aligned → 2. Skeleton screen loader → 3. Dashboard */
+  /**
+   * Sign in and enter the dashboard promptly without artificial splash/skeleton delays.
+   * Waits briefly for the real backend JWT when awake; if the backend is cold-starting,
+   * navigates immediately and stores the JWT in the background when the response arrives.
+   */
   const enter = async (role: Role, userEmail?: string, userPass?: string) => {
-    // Step 1: Center-aligned BrandDNA Logo Splash Screen
-    setTransitionStep('logo_splash');
+    const attemptId = ++latestLoginAttempt;
+    setTransitionStep('navigating');
+    prefetchWorkspaceChunks();
 
-    try {
-      const emailToUse = userEmail || PERSONAS[role].email;
-      const passToUse = userPass || 'DemoPasswordSecure2026!';
-      const res = await authAPI.login({
+    const emailToUse = userEmail || PERSONAS[role].email;
+    const passToUse = userPass || 'DemoPasswordSecure2026!';
+    const loginPromise = authAPI
+      .login({
         email: emailToUse,
         password: passToUse === DEMO_PASSWORD ? 'DemoPasswordSecure2026!' : passToUse
+      })
+      .then(res => {
+        if (
+          res.data?.data?.token &&
+          attemptId === latestLoginAttempt &&
+          localStorage.getItem('branddna_authenticated') === 'true'
+        ) {
+          localStorage.setItem('branddna_token', res.data.data.token);
+          localStorage.setItem('branddna_user', JSON.stringify(res.data.data.user));
+        }
+        return res;
+      })
+      .catch((apiErr: any) => {
+        console.warn('Backend authentication notice (using session fallback):', apiErr);
+        return null;
       });
-      if (res.data?.data?.token) {
-        localStorage.setItem('branddna_token', res.data.data.token);
-        localStorage.setItem('branddna_user', JSON.stringify(res.data.data.user));
-      }
-    } catch (apiErr: any) {
-      console.warn('Backend authentication notice (using session fallback):', apiErr);
-    }
 
     localStorage.setItem('branddna_authenticated', 'true');
     setRole(role);
 
-    // Step 2: After 850ms of center-aligned logo splash, load the exact skeleton screen loader
-    timers.current.push(
-      window.setTimeout(() => {
-        setTransitionStep('skeleton');
-      }, 850),
-      // Step 3: After skeleton loader finishes (~1800ms), navigate to the actual dashboard
-      window.setTimeout(() => {
-        setTransitionStep('navigating');
-        navigate(dashboardPath(role));
-      }, 850 + 1800)
-    );
+    let graceTimer = 0;
+    const grace = new Promise<null>(resolve => {
+      graceTimer = window.setTimeout(() => resolve(null), AUTH_GRACE_MS);
+    });
+    await Promise.race([loginPromise, grace]);
+    window.clearTimeout(graceTimer);
+
+    if (attemptId !== latestLoginAttempt) return;
+    navigate(dashboardPath(role));
   };
 
   const handleSelectGoogleAccount = (account: GoogleAccount) => {
@@ -199,36 +235,6 @@ export function LoginScreen() {
 
   return (
     <>
-    {/* 1. Center-aligned BrandDNA Logo Splash Screen */}
-    <AnimatePresence>
-      {transitionStep === 'logo_splash' && (
-        <motion.div
-          role="status"
-          aria-label="Opening BrandDNA"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#FFFFFF]"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
-        >
-          <motion.div
-            initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.3, ease: 'easeOut' }}
-          >
-            <Logo variant="horizontal" size="xl" reveal decorative spinning={true} />
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
-
-    {/* 2. Skeleton Screen Loader (Exact Dashboard Layout with Shimmer) */}
-    <AnimatePresence>
-      {transitionStep === 'skeleton' && (
-        <WorkspaceSkeleton />
-      )}
-    </AnimatePresence>
-
     {/* Google Account Chooser Modal */}
     <GoogleAccountModal
       isOpen={isGoogleModalOpen}
@@ -248,8 +254,8 @@ export function LoginScreen() {
     <motion.div
       className="mono mono-wash flex min-h-dvh gap-4 p-4"
       initial={{ opacity: 0 }}
-      animate={transitionStep !== 'idle' ? { opacity: 0, scale: reduce ? 1 : 0.98 } : { opacity: 1, scale: 1 }}
-      transition={{ duration: 0.25, ease: EASE }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.2, ease: EASE }}
     >
       {/* Illustration */}
       <section className="relative hidden flex-1 flex-col justify-between overflow-hidden rounded-shell bg-silver/40 p-12 lg:flex">

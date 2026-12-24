@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, Suspense, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Navigate, useLocation, useOutlet } from 'react-router-dom';
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'motion/react';
 import { Menu } from 'lucide-react';
@@ -6,6 +6,7 @@ import { DURATION, EASE } from '@/lib/motion';
 import { pageTitle } from '@/lib/pageTitle';
 import { useSession } from '@/state/session';
 import { BradDock } from '@/components/brad/BradDock';
+import { BradProvider } from '@/components/brad/BradProvider';
 import { Logo } from './Logo';
 import { CommandPalette } from './CommandPalette';
 import { Sidebar } from './Sidebar';
@@ -84,13 +85,10 @@ export function AppFrame() {
         )
       : true;
 
-  if (!isAuth) {
-    return <Navigate to="/login" replace state={{ from: pathname }} />;
-  }
-
   useEffect(() => {
+    if (!isAuth) return;
     document.title = pageTitle(pathname, search, persona.role);
-  }, [pathname, search, persona.role]);
+  }, [isAuth, pathname, search, persona.role]);
   const reduce = useReducedMotion();
   const desktop = useMedia('(min-width: 1024px)');
   const [collapsed, setCollapsed] = useState(false);
@@ -106,6 +104,7 @@ export function AppFrame() {
   }, [message]);
 
   useEffect(() => {
+    if (!isAuth) return;
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -115,7 +114,11 @@ export function AppFrame() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [isAuth]);
+
+  if (!isAuth) {
+    return <Navigate to="/login" replace state={{ from: pathname }} />;
+  }
 
   const value: FrameValue = { notify, openSearch: () => setPalette(true) };
   const sidebarProps = {
@@ -127,12 +130,13 @@ export function AppFrame() {
   };
 
   return (
-    <FrameContext.Provider value={value}>
+    <BradProvider>
+      <FrameContext.Provider value={value}>
       <motion.div
         className="mono mono-wash min-h-dvh p-0 md:p-6"
-        initial={{ opacity: 0, scale: reduce ? 1 : 0.98 }}
+        initial={{ opacity: 0, scale: reduce ? 1 : 0.99 }}
         animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: DURATION.slow, ease: EASE }}
+        transition={{ duration: DURATION.fast, ease: EASE }}
       >
         <div className="flex min-h-dvh overflow-clip bg-paper shadow-float md:min-h-[calc(100dvh-48px)] md:rounded-shell">
           <aside className="hidden shrink-0 bg-silver/24 md:block">
@@ -166,9 +170,11 @@ export function AppFrame() {
                 initial={{ opacity: 0, y: reduce ? 0 : 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, transition: { duration: DURATION.fast, ease: EASE } }}
-                transition={{ duration: DURATION.base, ease: EASE }}
+                transition={{ duration: DURATION.fast, ease: EASE }}
               >
-                {outlet}
+                <Suspense fallback={<div className="min-h-[40dvh]" aria-busy="true" />}>
+                  {outlet}
+                </Suspense>
               </motion.div>
             </AnimatePresence>
           </main>
@@ -207,6 +213,7 @@ export function AppFrame() {
         <Toast message={message} />
       </motion.div>
     </FrameContext.Provider>
+    </BradProvider>
   );
 }
 
